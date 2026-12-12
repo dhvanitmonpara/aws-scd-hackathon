@@ -1,20 +1,10 @@
-import express from 'express';
-import cors from 'cors';
-import dotenv from 'dotenv';
+import 'dotenv/config'
+import app from './app.js'
 
-dotenv.config();
+import { getAIProvider } from './ai-provider.js'
 
-const app = express();
-const PORT = process.env.PORT || 5000;
-
-app.use(cors({ origin: 'http://localhost:5173' }));
-app.use(express.json());
-
-// Health check
-app.get('/api/health', (req, res) => {
-  res.json({ status: 'ok' });
-});
-
-app.listen(PORT, () => {
-  console.log(`Server running on http://localhost:${PORT}`);
-});
+// Validate explicit provider configuration before accepting requests.
+getAIProvider()
+app.listen(Number(process.env.PORT) || 5000, '127.0.0.1', () =>
+  console.log('Wellnest listening on port ' + (process.env.PORT || 5000)),
+)
