@@ -59,7 +59,14 @@ export const emergencyText =
 const scopeReply =
   'I can help with health questions, your health profile, or finding nearby care. What health concern would you like to discuss?'
 
-function demo(user, text) {
+function demo(user, text, { limited = false } = {}) {
+  if (
+    limited &&
+    !/^(?:summarize my health profile|what are my (?:saved )?allergies|how can I improve my sleep routine|what is an? (?:outpatient )?clinic)[?!. ]*$/i.test(
+      text,
+    )
+  )
+    return null
   if (
     /\b(?:what is|what’s|what's|explain|define) (?:an? )?(?:clinic|outpatient clinic)\b/i.test(
       text,
@@ -83,8 +90,18 @@ function demo(user, text) {
       content:
         'A consistent bedtime and wake-up time can help support a regular sleep routine. What does your usual evening look like?',
     }
-  return { content: scopeReply }
+  return limited ? null : { content: scopeReply }
 }
+function rateLimitedReply(provider, answer) {
+  return {
+    ...answer,
+    content:
+      provider.label +
+      ' is temporarily rate-limited. Here’s a guided demo reply:\n\n' +
+      answer.content,
+  }
+}
+
 export async function respond(user, history, text) {
   if (emergency.test(text))
     return { content: emergencyText, extra: { kind: 'emergency' } }
@@ -106,11 +123,20 @@ export async function respond(user, history, text) {
     }
   const provider = getAIProvider()
   const requestChat = provider && createChatRequest(provider)
-  const intent =
-    directClinicIntent(history, text) ??
-    (provider
-      ? await classifyIntent(requestChat, history, text)
-      : demoIntent(history, text))
+  let intent = directClinicIntent(history, text)
+  if (!intent) {
+    try {
+      intent = requestChat
+        ? await classifyIntent(requestChat, history, text)
+        : demoIntent(history, text)
+    } catch (error) {
+      if (error.status === 429 && demoIntent(history, text) === 'health_chat') {
+        const answer = demo(user, text, { limited: true })
+        if (answer) return rateLimitedReply(provider, answer)
+      }
+      throw error
+    }
+  }
   switch (intent) {
     case 'emergency':
       return { content: emergencyText, extra: { kind: 'emergency' } }
@@ -156,11 +182,20 @@ export async function respond(user, history, text) {
   ]
   let extra = offerEvaluation ? { kind: 'offer' } : null
   for (let round = 0; round < 4; round++) {
-    const msg = await requestChat({
-      messages: chat,
-      tools,
-      tool_choice: round === 3 ? 'none' : 'auto',
-    })
+    let msg
+    try {
+      msg = await requestChat({
+        messages: chat,
+        tools,
+        tool_choice: round === 3 ? 'none' : 'auto',
+      })
+    } catch (error) {
+      if (error.status === 429 && !offerEvaluation) {
+        const answer = demo(user, text, { limited: true })
+        if (answer) return rateLimitedReply(provider, answer)
+      }
+      throw error
+    }
     if (!msg) break
     if (!msg.tool_calls?.length && msg.content) {
       if (

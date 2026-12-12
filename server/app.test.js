@@ -305,10 +305,19 @@ test('profile, chat, tool consent and clinic retrieval through the HTTP API', as
   const limited = await request(
     thread + '/messages',
     'POST',
-    { content: 'What are my allergies?' },
+    {
+      content: 'What is the difference between outpatient and inpatient care?',
+    },
     429,
   )
   assert.match(limited.error, /Gemini is rate-limiting/)
+  globalThis.fetch.mock.mockImplementationOnce(
+    async () => new Response(null, { status: 429 }),
+  )
+  assert.match(
+    (await send('What are my allergies?'))[1].content,
+    /guided demo reply.*pollen/is,
+  )
   assert.match((await send('What are my allergies?'))[1].content, /pollen/)
 })
 
