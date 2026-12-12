@@ -1,0 +1,168 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Nearby Clinics Finder</title>
+</head>
+<body>
+  <h2>Nearby Clinics</h2>
+
+  <button id="findClinics">Find Clinics Near Me</button>
+  <p id="status"></p>
+  <div id="results"></div>
+
+  <script>
+    const OVERPASS_URL = "https://overpass-api.de/api/interpreter";
+
+    const status = document.getElementById("status");
+    const results = document.getElementById("results");
+
+    function getDistance(lat1, lon1, lat2, lon2) {
+      const rad = (deg) => deg * Math.PI / 180;
+
+      const dLat = rad(lat2 - lat1);
+      const dLon = rad(lon2 - lon1);
+
+      const a =
+        Math.sin(dLat / 2) ** 2 +
+        Math.cos(rad(lat1)) *
+        Math.cos(rad(lat2)) *
+        Math.sin(dLon / 2) ** 2;
+
+      return 6371 * 2 * Math.atan2(
+        Math.sqrt(a),
+        Math.sqrt(1 - a)
+      );
+    }
+
+    async function findClinics(lat, lon) {
+      const query = `
+        [out:json][timeout:25];
+        (
+          nwr["amenity"~"^(clinic|doctors)$"]
+            (around:2000,${lat},${lon});
+
+          nwr["healthcare"~"^(clinic|doctor)$"]
+            (around:2000,${lat},${lon});
+        );
+        out center tags;
+      `;
+
+      const response = await fetch(OVERPASS_URL, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded"
+        },
+        body: new URLSearchParams({ data: query })
+      });
+
+      if (!response.ok) {
+        throw new Error(`API error: ${response.status}`);
+      }
+
+      const data = await response.json();
+
+      return data.elements
+        .map((item) => {
+          const tags = item.tags || {};
+          const latitude = item.lat ?? item.center?.lat;
+          const longitude = item.lon ?? item.center?.lon;
+
+          const phone =
+            tags.phone ||
+            tags["contact:phone"] ||
+            tags.mobile ||
+            tags["contact:mobile"];
+
+          if (!phone || latitude == null || longitude == null) {
+            return null;
+          }
+
+          return {
+            name: tags.name || "Unnamed clinic",
+            phone,
+            address: [
+              tags["addr:street"],
+              tags["addr:suburb"],
+              tags["addr:city"]
+            ].filter(Boolean).join(", ") || "Address unavailable",
+            distance: getDistance(lat, lon, latitude, longitude)
+          };
+        })
+        .filter(Boolean)
+        .sort((a, b) => a.distance - b.distance);
+    }
+
+    document.getElementById("findClinics").addEventListener("click", () => {
+      if (!navigator.geolocation) {
+        status.textContent = "Geolocation is not supported.";
+        return;
+      }
+
+      status.textContent = "Requesting your location...";
+      results.innerHTML = "";
+
+      navigator.geolocation.getCurrentPosition(
+        async (position) => {
+          const { latitude, longitude } = position.coords;
+
+          status.textContent =
+            `Location acquired: ${latitude.toFixed(5)}, ${longitude.toFixed(5)}. Searching...`;
+
+          try {
+            const clinics = await findClinics(latitude, longitude);
+
+            status.textContent =
+              `Found ${clinics.length} clinics with phone numbers within 2 km.`;
+
+            if (!clinics.length) {
+              results.textContent = "No matching clinics found.";
+              return;
+            }
+
+            clinics.forEach((clinic) => {
+              const card = document.createElement("div");
+              card.style.cssText =
+                "border:1px solid #ccc;padding:12px;margin:10px 0;border-radius:8px";
+
+              const name = document.createElement("h3");
+              name.textContent = clinic.name;
+
+              const address = document.createElement("p");
+              address.textContent = clinic.address;
+
+              const distance = document.createElement("p");
+              distance.textContent =
+                `Distance: ${clinic.distance.toFixed(2)} km`;
+
+              const phone = document.createElement("a");
+              phone.href = `tel:${clinic.phone.replace(/[^\d+]/g, "")}`;
+              phone.textContent = `Call: ${clinic.phone}`;
+
+              card.append(name, address, distance, phone);
+              results.appendChild(card);
+            });
+          } catch (error) {
+            status.textContent = `Search failed: ${error.message}`;
+          }
+        },
+        (error) => {
+          status.textContent =
+            error.code === 1
+              ? "Location permission denied. Please enable location access."
+              : error.code === 2
+              ? "Unable to determine your location."
+              : "Location request timed out.";
+        },
+        {
+          enableHighAccuracy: true,
+          timeout: 15000,
+          maximumAge: 60000
+        }
+      );
+    });
+  </script>
+</body>
+</html>
