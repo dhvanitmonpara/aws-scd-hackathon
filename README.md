@@ -27,7 +27,7 @@ Open the local address printed by Vite, normally [localhost:5173](http://localho
 
 1. Open one of the three fictional profiles or create a new one. Use **Profile settings** to edit health details.
 2. Ask for a profile summary, then start a new conversation. Select the earlier conversation in the sidebar to reopen it.
-3. Ask “Find nearby clinics.” Select a radius and choose **Use device location** or **Enter coordinates**. The search sends coordinates to the configured Overpass service only after confirmation. Browser geolocation requires localhost or HTTPS.
+3. Ask “Where can I get this checked near me?” or accept an offer to find care. Select a radius and choose **Use device location** or **Enter coordinates**. The search sends coordinates to the configured Overpass service only after confirmation. Browser geolocation requires localhost or HTTPS.
 4. Review facilities sorted by distance. Each card includes available contact details and a directions link. Returned listings stay in the conversation. The app does not save the search origin in SQLite.
 5. In a new conversation, try the fictional message “I have chest pressure.” The assistant directs the user to emergency care immediately.
 
@@ -52,6 +52,8 @@ To enable Gemini, add these lines to `server/.env`, replace the placeholder with
 AI_PROVIDER=gemini
 GEMINI_API_KEY=your-key-here
 ```
+
+The live assistant interprets each message in the context of the recent conversation before choosing a response. It redirects unrelated requests, explains healthcare questions, and offers a location search when the user seeks facilities or describes symptoms warranting assessment. A typed “yes” to a search offer opens location choices. Sharing a location is a separate action. The keyless guided demo supports a limited set of these conversational patterns.
 
 Live AI requests to the selected provider include the current fictional health profile and recent chat history. The assistant can read profile details and clinic preferences, propose edits for review, and request a location-consent panel. Saving reviewed edits and running a consented search happen on the server. Clinics come from OpenStreetMap records. A provider failure appears in the conversation panel.
 

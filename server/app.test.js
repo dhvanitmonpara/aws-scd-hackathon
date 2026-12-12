@@ -6,6 +6,25 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { getAIProvider } from './ai-provider.js'
 
+function routingResponse(intent) {
+  const action =
+    intent === 'find_nearby_clinics'
+      ? { name: intent, arguments: '{}' }
+      : { name: 'route_health_message', arguments: JSON.stringify({ intent }) }
+  return Response.json({
+    choices: [
+      {
+        message: {
+          role: 'assistant',
+          tool_calls: [
+            { type: 'function', id: 'routing-fixture', function: action },
+          ],
+        },
+      },
+    ],
+  })
+}
+
 test('provider selection keeps credentials and models paired', () => {
   assert.equal(getAIProvider({}), null)
   const keys = {
@@ -80,7 +99,20 @@ test('profile, chat, tool consent and clinic retrieval through the HTTP API', as
     source: 'manual',
   }
   await request(thread + '/clinics', 'POST', location, 400)
-  assert.equal((await send('Find nearby clinics'))[1].extra.kind, 'offer')
+  assert.match(
+    (await send('Who won the football match?'))[1].content,
+    /health questions/,
+  )
+  assert.match((await send('What is a clinic?'))[1].content, /outpatient care/)
+  assert.equal((await send('I have a cough'))[1].extra.kind, 'symptom')
+  assert.equal((await send('For several days'))[1].extra.kind, 'offer')
+  assert.match((await send('No thanks'))[1].content, /skip the search/)
+  await request(thread + '/clinics', 'POST', location, 400)
+  assert.equal(
+    (await send('Where can I get this checked?'))[1].extra.kind,
+    'offer',
+  )
+  assert.equal((await send('Yes please'))[1].extra.kind, 'offer')
   await request(
     thread + '/clinics',
     'POST',
@@ -144,11 +176,13 @@ test('profile, chat, tool consent and clinic retrieval through the HTTP API', as
   globalThis.fetch.mock.mockImplementation(async (url, options) => {
     assert.match(url, /api.openai.com/)
     const payload = JSON.parse(options.body)
+    if (payload.tool_choice === 'required')
+      return routingResponse('health_chat')
     assert.match(payload.messages[1].content, /Pollen/)
     assert.ok(
       payload.messages.some((m) => m.content === 'Summarize my profile'),
     )
-    assert.equal(payload.tools.length, 4)
+    assert.equal(payload.tools.length, 3)
     calls++
     const message =
       calls === 1
@@ -187,7 +221,7 @@ test('profile, chat, tool consent and clinic retrieval through the HTTP API', as
   const toolCall = {
     id: 'gemini-call',
     type: 'function',
-    function: { name: 'find_nearby_clinics', arguments: '{}' },
+    function: { name: 'get_user_profile', arguments: '{}' },
     extra_content: { google: { thought_signature: 'opaque-fixture' } },
   }
   let geminiCalls = 0
@@ -199,15 +233,34 @@ test('profile, chat, tool consent and clinic retrieval through the HTTP API', as
     assert.equal(options.headers.Authorization, 'Bearer gemini-test-fixture')
     const payload = JSON.parse(options.body)
     assert.equal(payload.model, 'fixture-model')
+    if (payload.tool_choice === 'required') {
+      assert.ok(
+        payload.tools.some((t) => t.function.name === 'find_nearby_clinics'),
+      )
+      const { latestMessage, dialogue } = JSON.parse(
+        payload.messages[1].content,
+      )
+      const routes = {
+        'Write a JavaScript game about hospitals': 'off_topic',
+        'It would help to know where a clinician could see me nearby.':
+          'find_nearby_clinics',
+        'Can you show me those places?': 'find_nearby_clinics',
+        'What are my allergies?': 'health_chat',
+      }
+      if (latestMessage === 'Can you show me those places?')
+        assert.equal(dialogue.at(-1).action, 'offer')
+      assert.ok(routes[latestMessage])
+      return routingResponse(routes[latestMessage])
+    }
     assert.match(payload.messages[1].content, /Pollen/)
-    assert.equal(payload.tools.length, 4)
+    assert.equal(payload.tools.length, 3)
     geminiCalls++
     const message =
       geminiCalls === 1
         ? { role: 'assistant', content: null, tool_calls: [toolCall] }
         : {
             role: 'assistant',
-            content: 'Would you like to share a location for this search?',
+            content: 'Your profile lists pollen.',
           }
     if (geminiCalls === 2) {
       assert.deepEqual(payload.messages.at(-2).tool_calls, [toolCall])
@@ -215,7 +268,123 @@ test('profile, chat, tool consent and clinic retrieval through the HTTP API', as
     }
     return Response.json({ choices: [{ message }] })
   })
-  assert.equal((await send('Find a nearby clinic'))[1].extra.kind, 'offer')
+  assert.match((await send('What are my allergies?'))[1].content, /pollen/)
+  assert.match(
+    (await send('Write a JavaScript game about hospitals'))[1].content,
+    /health questions/,
+  )
+  await request(thread + '/clinics', 'POST', location, 400)
+  assert.equal(
+    (
+      await send('It would help to know where a clinician could see me nearby.')
+    )[1].extra.kind,
+    'offer',
+  )
+  assert.equal(
+    (await send('Can you show me those places?'))[1].extra.kind,
+    'offer',
+  )
   assert.equal((await send('I have chest pressure'))[1].extra.kind, 'emergency')
   assert.equal(geminiCalls, 2)
+
+  const beforeFailure = await request(thread + '/messages')
+  globalThis.fetch.mock.mockImplementationOnce(async () => {
+    throw new DOMException('Fixture timeout', 'TimeoutError')
+  })
+  const timedOut = await request(
+    thread + '/messages',
+    'POST',
+    { content: 'What are my allergies?' },
+    504,
+  )
+  assert.match(timedOut.error, /Gemini took too long/)
+  assert.deepEqual(await request(thread + '/messages'), beforeFailure)
+  globalThis.fetch.mock.mockImplementationOnce(
+    async () => new Response(null, { status: 429 }),
+  )
+  const limited = await request(
+    thread + '/messages',
+    'POST',
+    { content: 'What are my allergies?' },
+    429,
+  )
+  assert.match(limited.error, /Gemini is rate-limiting/)
+  assert.match((await send('What are my allergies?'))[1].content, /pollen/)
 })
+
+test(
+  'a backend restart finishes an accepted chat POST',
+  { timeout: 15000 },
+  async (t) => {
+    const { spawn } = await import('node:child_process')
+    const { createInterface } = await import('node:readline')
+    const { once } = await import('node:events')
+    const http = await import('node:http')
+    const dir = mkdtempSync(join(tmpdir(), 'wellnest-restart-'))
+    const database = join(dir, 'demo.sqlite')
+    const child = spawn(process.execPath, ['index.js'], {
+      cwd: new URL('.', import.meta.url),
+      env: {
+        ...process.env,
+        PORT: '0',
+        DATABASE_PATH: database,
+        AI_PROVIDER: '',
+        GEMINI_API_KEY: '',
+        OPENAI_API_KEY: '',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    const exited = once(child, 'exit')
+    const lines = createInterface({ input: child.stdout })[
+      Symbol.asyncIterator
+    ]()
+    t.after(async () => {
+      if (child.exitCode === null && child.signalCode === null)
+        child.kill('SIGKILL')
+      await exited
+      rmSync(dir, { recursive: true, force: true })
+    })
+    let port
+    while (!port) {
+      const line = await lines.next()
+      if (line.done) break
+      port = line.value.match(/Wellnest listening on port (\d+)/)?.[1]
+    }
+    assert.ok(port, 'backend started')
+    const base = 'http://127.0.0.1:' + port + '/api/users/1/conversations'
+    const thread = await (await fetch(base, { method: 'POST' })).json()
+    const body = JSON.stringify({ content: 'Find nearby clinics' })
+    const req = http.request(base + '/' + thread.id + '/messages', {
+      method: 'POST',
+      headers: {
+        Expect: '100-continue',
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(body),
+      },
+    })
+    const response = once(req, 'response')
+    const accepted = once(req, 'continue')
+    req.flushHeaders()
+    await accepted
+    child.kill('SIGTERM')
+    assert.match((await lines.next()).value, /finishing active requests/)
+    req.end(body)
+    const [res] = await response
+    assert.equal(res.statusCode, 200)
+    let result = ''
+    for await (const chunk of res) result += chunk
+    assert.equal(JSON.parse(result)[1].extra.kind, 'offer')
+    assert.equal((await exited)[0], 0)
+    const reopened = new DatabaseSync(database, { readOnly: true })
+    try {
+      assert.equal(
+        reopened
+          .prepare('SELECT COUNT(*) AS n FROM messages WHERE conversation_id=?')
+          .get(thread.id).n,
+        2,
+      )
+    } finally {
+      reopened.close()
+    }
+  },
+)

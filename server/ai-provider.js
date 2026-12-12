@@ -37,3 +37,59 @@ export function getAIProvider(env = process.env) {
     model: env[config.modelVariable]?.trim() || config.defaultModel,
   }
 }
+
+function providerError(status, message) {
+  return Object.assign(new Error(message), { status })
+}
+
+export function createChatRequest(provider) {
+  // Share one deadline across intent routing, the reply, and tool follow-ups.
+  const signal = AbortSignal.timeout(20000)
+  return async (payload) => {
+    let response
+    try {
+      response = await fetch(provider.endpoint, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer ' + provider.apiKey,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: provider.model,
+          ...(provider.label === 'Gemini' && /^gemini-[34]/.test(provider.model)
+            ? { reasoning_effort: 'low' }
+            : {}),
+          ...payload,
+        }),
+        signal,
+      })
+      if (response.ok) return (await response.json()).choices?.[0]?.message
+    } catch (error) {
+      if (signal.aborted || error.name === 'TimeoutError')
+        throw providerError(
+          504,
+          provider.label +
+            ' took too long to reply. Please send your message again.',
+        )
+      throw providerError(
+        502,
+        'Could not get a response from ' +
+          provider.label +
+          '. Please try again.',
+      )
+    }
+    if (response.status === 429)
+      throw providerError(
+        429,
+        provider.label +
+          ' is rate-limiting chat requests. Please try again shortly.',
+      )
+    throw providerError(
+      503,
+      provider.label +
+        ' could not complete the chat request (HTTP ' +
+        response.status +
+        '). Please try again.',
+    )
+  }
+}
